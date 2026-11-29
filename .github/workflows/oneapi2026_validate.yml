@@ -80,7 +80,7 @@ jobs:
           set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build ocl-icd-opencl-dev opencl-headers level-zero-dev
+            ninja-build ocl-icd-opencl-dev opencl-headers
 
       - name: Install oneAPI 2026.2 DPC++ compiler
         run: |
