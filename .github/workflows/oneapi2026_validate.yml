@@ -94,7 +94,7 @@ jobs:
 
       - name: CMake configure (CI-like options, WAE off)
         run: |
-          set -e
+          set -eo pipefail
           source /opt/intel/oneapi/setvars.sh --force
           cmake -G Ninja \
             -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icx \
@@ -106,13 +106,13 @@ jobs:
             -DENABLE_STRICT_DEPENDENCIES=OFF -DENABLE_SYSTEM_FLATBUFFERS=OFF \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
-            -S . -B /mnt/build 2>&1 | tee cmake_config.log
+            -S . -B build 2>&1 | tee cmake_config.log
 
       - name: Build
         run: |
-          set -e
+          set -eo pipefail
           source /opt/intel/oneapi/setvars.sh --force
-          cmake --build /mnt/build --parallel $(nproc) 2>&1 | tee build.log
+          cmake --build build --parallel $(nproc) 2>&1 | tee build.log
 
       - name: Warning inventory
         if: always()
