@@ -122,7 +122,7 @@ jobs:
             EXTRA=""
           fi
           cmake -G Ninja \
-            -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icx \
+            -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
             -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_PYTHON=OFF -DENABLE_SAMPLES=OFF \
             $COMMON $EXTRA \
