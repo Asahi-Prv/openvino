@@ -2,17 +2,18 @@ name: oneAPI 2026.2 icx validation (EXPERIMENTAL, fork-side)
 
 # Measures the oneAPI 2024.2.1 -> 2026.2.1 toolchain drift that the
 # OpenVINO CI SYCL/DPC++ lanes would hit on bump. Companion to #39534
-# (13-blocker inventory) and the CI health issue #40452.
+# (13-blocker inventory) and #40452.
 #
-# - toolchain-smoke: does intel-oneapi-compiler-dpcpp-cpp=2026.2.1 install
-#   and compile a trivial SYCL TU on each Ubuntu base the CI uses or may
-#   use (22.04 dpcpp lane, 24.04 sycl lane, 26.04 future)?
-# - openvino-build: full icx/icpx build with the CI's own cmake options
-#   (WAE off here so the build completes and the deprecation warnings can
-#   be inventoried instead of failing fast).
+# The CI has two oneAPI lanes, mirrored here per-base:
+#   - ubuntu_22_dpcpp.yml  (22.04): icx compiler swap, DEFAULT GPU runtime
+#     (no GPU_RT_TYPE, no onednn-gpu, no ocloc)
+#   - ubuntu_24_sycl.yml   (24.04): full SYCL stack (GPU_RT_TYPE=SYCL +
+#     ENABLE_ONEDNN_FOR_GPU=ON + ocloc from the Intel GPU repo)
+#   plus a forward-looking 26.04 sycl leg (Intel GPU repo may not ship
+#   resolute packages yet — a failure there is a finding).
 #
-# Runs on GitHub-hosted runners only; jobs are continue-on-error so one
-# infra failure doesn't hide the others.
+# WAE is intentionally OFF so the build completes and deprecation
+# warnings can be inventoried instead of failing fast.
 
 on:
   workflow_dispatch:
@@ -44,7 +45,6 @@ jobs:
           source /opt/intel/oneapi/setvars.sh --force
           icx --version
           icpx --version
-          echo "CMPLR_ROOT=$CMPLR_ROOT"
 
       - name: SYCL compile+link smoke (no device needed)
         run: |
@@ -63,11 +63,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 22.04 = dpcpp lane base, 24.04 = sycl lane base (both CI oneAPI lanes),
-        # 26.04 = newest Ubuntu (no CI oneAPI lane yet — forward-looking data;
-        # if the hosted runner label is not available yet this leg fails fast
-        # and that is a finding too)
-        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+        include:
+          - os: ubuntu-22.04
+            lane: dpcpp   # icx swap on the DEFAULT GPU runtime (mirrors ubuntu_22_dpcpp.yml)
+          - os: ubuntu-24.04
+            lane: sycl    # full SYCL stack (mirrors ubuntu_24_sycl.yml)
+          - os: ubuntu-26.04
+            lane: sycl    # forward-looking; GPU repo may lack resolute yet
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 300
@@ -84,6 +86,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ninja-build ocl-icd-opencl-dev opencl-headers
 
+      - name: Install ocloc (sycl lane only, from Intel GPU repo)
+        if: matrix.lane == 'sycl'
+        run: |
+          set -e
+          wget -qO - https://repositories.intel.com/gpu/intel-graphics.key \
+            | gpg --dearmor | sudo tee /usr/share/keyrings/intel-graphics.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] https://repositories.intel.com/gpu/ubuntu noble/lts/2523 unified" \
+            | sudo tee /etc/apt/sources.list.d/intel-gpu.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends intel-ocloc intel-ocloc-dev
+
       - name: Install oneAPI 2026.2 DPC++ compiler
         run: |
           set -e
@@ -94,20 +107,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends intel-oneapi-compiler-dpcpp-cpp=2026.2.1-990
 
-      - name: CMake configure (CI-like options, WAE off)
+      - name: CMake configure (mirrors the CI lane, WAE off)
         run: |
           set -eo pipefail
           source /opt/intel/oneapi/setvars.sh --force
+          COMMON="-DENABLE_NCC_STYLE=OFF -DENABLE_TESTS=ON -DENABLE_STRICT_DEPENDENCIES=OFF \
+                  -DENABLE_SYSTEM_OPENCL=ON -DENABLE_OV_GGUF_FRONTEND=ON \
+                  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCPACK_GENERATOR=TGZ \
+                  -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF"
+          if [ "${{ matrix.lane }}" = "sycl" ]; then
+            EXTRA="-DENABLE_ONEDNN_FOR_GPU=ON -DGPU_RT_TYPE=SYCL -DENABLE_SYSTEM_FLATBUFFERS=OFF \
+                   -DENABLE_INTEL_CPU=OFF -DENABLE_INTEL_NPU=OFF"
+          else
+            EXTRA=""
+          fi
           cmake -G Ninja \
             -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icx \
             -DCMAKE_BUILD_TYPE=Release \
-            -DENABLE_PYTHON=OFF -DENABLE_TESTS=OFF -DENABLE_SAMPLES=OFF \
-            -DENABLE_INTEL_CPU=OFF -DENABLE_INTEL_NPU=OFF \
-            -DENABLE_ONEDNN_FOR_GPU=ON -DGPU_RT_TYPE=SYCL \
-            -DENABLE_SYSTEM_OPENCL=ON -DENABLE_OV_GGUF_FRONTEND=ON \
-            -DENABLE_STRICT_DEPENDENCIES=OFF -DENABLE_SYSTEM_FLATBUFFERS=OFF \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-            -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+            -DENABLE_PYTHON=OFF -DENABLE_SAMPLES=OFF \
+            $COMMON $EXTRA \
             -S . -B build 2>&1 | tee cmake_config.log
 
       - name: Build
@@ -120,7 +138,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## icx 2026.2 warning inventory (${{ matrix.os }})"
+            echo "## icx 2026.2 warning inventory (${{ matrix.os }} / ${{ matrix.lane }} lane)"
             echo '```'
             grep -h "warning:" build.log cmake_config.log 2>/dev/null \
               | sed -E 's#^.*/([^/ :]+):[0-9]+:[0-9]+: warning: #\1: #' \
@@ -133,9 +151,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: icx2026-logs-${{ matrix.os }}
+          name: icx2026-logs-${{ matrix.os }}-${{ matrix.lane }}
           path: |
             cmake_config.log
             build.log
             warning_summary.md
-          include-hidden-files: false
